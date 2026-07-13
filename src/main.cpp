@@ -2,25 +2,17 @@
 #include <PubSubClient.h>
 #include <WiFi.h>
 
-/*
-  YCNC 3 - Thanh vien B: Web dieu khien coi buzzer.
+const char* ssid = "Wokwi-GUEST";
+const char* password = "";
 
-  Luong yeu cau:
-  Node-RED Dashboard ui_button -> MQTT topic "vuon/coi" payload "KEU"
-  -> ESP32 -> buzzer o chan GPIO18.
-*/
+const char* mqtt_server = "broker.hivemq.com";
+const int mqtt_port = 1883;
+const char* topic_coi = "doan_vuon/coi";
 
-const char* WIFI_SSID = "Wokwi-GUEST";
-const char* WIFI_PASSWORD = "";
-
-const char* MQTT_SERVER = "broker.hivemq.com";
-const int MQTT_PORT = 1883;
-const char* TOPIC_COI = "vuon/coi";
-
-const int BUZZER_PIN = 18;
-const unsigned int BUZZER_FREQUENCY_HZ = 2000;
-const unsigned long BUZZER_DURATION_MS = 2000;
-const unsigned long MQTT_RECONNECT_INTERVAL_MS = 3000;
+const int buzzer_pin = 18;
+const unsigned int buzzer_frequency = 2000;
+const unsigned long buzzer_duration = 2000;
+const unsigned long mqtt_reconnect_interval = 3000;
 
 WiFiClient espClient;
 PubSubClient client(espClient);
@@ -30,6 +22,7 @@ unsigned long buzzerStartedAt = 0;
 unsigned long lastMqttReconnectAt = 0;
 
 String normalizePayload(const byte* payload, unsigned int length) {
+  // Chuyển payload MQTT từ dạng byte sang chữ để dễ so sánh lệnh.
   String message;
   message.reserve(length);
 
@@ -43,18 +36,18 @@ String normalizePayload(const byte* payload, unsigned int length) {
 }
 
 void batCoiBaoDong() {
-  tone(BUZZER_PIN, BUZZER_FREQUENCY_HZ);
+  tone(buzzer_pin, buzzer_frequency);
   buzzerActive = true;
   buzzerStartedAt = millis();
-  Serial.println("YCNC3: Nhan lenh KEU -> buzzer BAT");
+  Serial.println("Nhan lenh KEU -> coi bao dong bat");
 }
 
 void tatCoiBaoDong(const char* reason) {
-  noTone(BUZZER_PIN);
-  digitalWrite(BUZZER_PIN, LOW);
+  noTone(buzzer_pin);
+  digitalWrite(buzzer_pin, LOW);
 
   if (buzzerActive) {
-    Serial.print("YCNC3: buzzer TAT - ");
+    Serial.print("Coi bao dong tat - ");
     Serial.println(reason);
   }
 
@@ -70,10 +63,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.print(" payload=");
   Serial.println(message);
 
-  if (topicName != TOPIC_COI) {
+  if (topicName != topic_coi) {
     return;
   }
 
+  // Node-RED gửi "KEU" khi bấm nút Báo Động trên dashboard.
   if (message == "KEU" || message == "ON" || message == "1" || message == "BAT") {
     batCoiBaoDong();
     return;
@@ -84,14 +78,14 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  Serial.println("YCNC3: Payload khong hop le, can KEU/TAT");
+  Serial.println("Payload khong hop le, can KEU hoac TAT");
 }
 
-void setupWifi() {
+void setup_wifi() {
   Serial.print("Dang ket noi WiFi");
 
   WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.begin(ssid, password);
 
   while (WiFi.status() != WL_CONNECTED) {
     delay(500);
@@ -104,13 +98,13 @@ void setupWifi() {
   Serial.println(WiFi.localIP());
 }
 
-void reconnectMqtt() {
+void reconnect_mqtt() {
   if (WiFi.status() != WL_CONNECTED || client.connected()) {
     return;
   }
 
   unsigned long now = millis();
-  if (now - lastMqttReconnectAt < MQTT_RECONNECT_INTERVAL_MS) {
+  if (now - lastMqttReconnectAt < mqtt_reconnect_interval) {
     return;
   }
   lastMqttReconnectAt = now;
@@ -122,9 +116,9 @@ void reconnectMqtt() {
 
   if (client.connect(clientId.c_str())) {
     Serial.println(" da ket noi");
-    client.subscribe(TOPIC_COI);
+    client.subscribe(topic_coi);
     Serial.print("Da subscribe topic: ");
-    Serial.println(TOPIC_COI);
+    Serial.println(topic_coi);
   } else {
     Serial.print(" that bai, ma loi: ");
     Serial.println(client.state());
@@ -134,23 +128,24 @@ void reconnectMqtt() {
 void setup() {
   Serial.begin(115200);
 
-  pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, LOW);
+  pinMode(buzzer_pin, OUTPUT);
+  digitalWrite(buzzer_pin, LOW);
   randomSeed(micros());
 
-  setupWifi();
+  setup_wifi();
 
-  client.setServer(MQTT_SERVER, MQTT_PORT);
+  client.setServer(mqtt_server, mqtt_port);
   client.setCallback(mqttCallback);
 
-  Serial.println("San sang YCNC3: Web/Node-RED gui KEU vao topic vuon/coi");
+  Serial.println("San sang nhan lenh coi tu Node-RED");
 }
 
 void loop() {
-  reconnectMqtt();
+  reconnect_mqtt();
   client.loop();
 
-  if (buzzerActive && millis() - buzzerStartedAt >= BUZZER_DURATION_MS) {
+  // Tự tắt còi sau một khoảng ngắn để tránh kêu liên tục.
+  if (buzzerActive && millis() - buzzerStartedAt >= buzzer_duration) {
     tatCoiBaoDong("het thoi gian bao dong");
   }
 }
