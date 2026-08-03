@@ -1,0 +1,612 @@
+{
+  "version": 1,
+  "author": "Nhom 17 - Vuon Thong Minh IoT",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "wokwi-text",
+      "id": "title",
+      "top": 20,
+      "left": 430,
+      "attrs": {
+        "text": "VUON THONG MINH IOT - SO DO PHAN CUNG THAM KHAO\nESP32 DevKit V1 30 chan | Nguon adapter 5V-2A | Tat ca GND noi chung"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "powerNote",
+      "top": 95,
+      "left": 520,
+      "attrs": {
+        "text": "3V3: DHT + LDR + cam bien do am dat | 5V: VIN ESP32 + Relay + Bom"
+      }
+    },
+    {
+      "type": "wokwi-vcc",
+      "id": "adapter5v",
+      "top": 130,
+      "left": 470,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndEsp",
+      "top": 130,
+      "left": 610,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "adapterLabel",
+      "top": 125,
+      "left": 300,
+      "attrs": {
+        "text": "ADAPTER 5V-2A\nVCC -> VIN"
+      }
+    },
+    {
+      "type": "wokwi-esp32-devkit-v1",
+      "id": "esp",
+      "top": 180,
+      "left": 520,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "ldrLabel",
+      "top": 300,
+      "left": 70,
+      "attrs": {
+        "text": "ID11 - CAM BIEN ANH SANG LDR\nAO -> GPIO4 | VCC -> 3V3\nCANH BAO: GPIO4 thuoc ADC2, xung dot khi WiFi dang chay"
+      }
+    },
+    {
+      "type": "wokwi-photoresistor-sensor",
+      "id": "ldr",
+      "top": 350,
+      "left": 190,
+      "rotate": 90,
+      "attrs": {
+        "lux": "500",
+        "threshold": "2.5"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndLdr",
+      "top": 430,
+      "left": 95,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "soilLabel",
+      "top": 500,
+      "left": 55,
+      "attrs": {
+        "text": "ID1 - DO AM DAT ANALOG\nWokwi dung bien tro truot thay sensor\nSIG -> GPIO34 | VCC -> 3V3"
+      }
+    },
+    {
+      "type": "wokwi-slide-potentiometer",
+      "id": "soil",
+      "top": 570,
+      "left": 175,
+      "rotate": 90,
+      "attrs": {
+        "value": "600"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndSoil",
+      "top": 650,
+      "left": 95,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "buttonLabel",
+      "top": 175,
+      "left": 790,
+      "attrs": {
+        "text": "ID4 - NUT NHAN VAT LY\nGPIO14, INPUT + dien tro keo xuong 10K"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "button",
+      "top": 245,
+      "left": 850,
+      "attrs": {
+        "color": "green",
+        "bounce": "0"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "buttonPulldown",
+      "top": 315,
+      "left": 900,
+      "rotate": 90,
+      "attrs": {
+        "value": "10000"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndButton",
+      "top": 385,
+      "left": 915,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "relayLabel",
+      "top": 300,
+      "left": 1030,
+      "attrs": {
+        "text": "ID2 - RELAY 1 KENH\nIN -> GPIO5 | VCC -> 5V\nCOM -> +5V | NO -> day duong bom"
+      }
+    },
+    {
+      "type": "wokwi-relay-module",
+      "id": "relay",
+      "top": 390,
+      "left": 1040,
+      "attrs": {
+        "transistor": "npn"
+      }
+    },
+    {
+      "type": "wokwi-vcc",
+      "id": "relay5v",
+      "top": 365,
+      "left": 1235,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndRelay",
+      "top": 505,
+      "left": 1085,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "pumpLabel",
+      "top": 520,
+      "left": 1150,
+      "attrs": {
+        "text": "MAY BOM DC 5V HAI DAY / HAI ONG\nWokwi: LED xanh mo phong bom dang chay\nMach that: bo LED+R, noi day + bom vao NO, day - vao GND\nOng 1: hut nuoc | Ong 2: day nuoc ra cay"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "pumpLoadR",
+      "top": 455,
+      "left": 1245,
+      "attrs": {
+        "value": "330"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "pumpLoadLed",
+      "top": 445,
+      "left": 1360,
+      "attrs": {
+        "color": "green",
+        "label": "PUMP ON"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndPump",
+      "top": 510,
+      "left": 1410,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "buzzerLabel",
+      "top": 405,
+      "left": 760,
+      "attrs": {
+        "text": "ID8 - BUZZER\nGPIO18 -> chan 2"
+      }
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "buzzer",
+      "top": 455,
+      "left": 845,
+      "attrs": {
+        "volume": "0.1"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndBuzzer",
+      "top": 525,
+      "left": 865,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "ledLabel",
+      "top": 555,
+      "left": 755,
+      "attrs": {
+        "text": "ID4 - LED 5MM\nGPIO23 -> R220 -> LED"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "ledR",
+      "top": 620,
+      "left": 825,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "led",
+      "top": 610,
+      "left": 940,
+      "attrs": {
+        "color": "blue",
+        "label": "BUTTON LED"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndLed",
+      "top": 675,
+      "left": 985,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "dhtLabel",
+      "top": 720,
+      "left": 735,
+      "attrs": {
+        "text": "ID3 - DHT11 THUC TE\nWokwi chi dung DHT22 lam proxy hinh/noi day, khac protocol DHT11\nSDA -> GPIO15 | VCC -> 3V3"
+      }
+    },
+    {
+      "type": "wokwi-dht22",
+      "id": "dht",
+      "top": 805,
+      "left": 875,
+      "rotate": 270,
+      "attrs": {
+        "temperature": "25",
+        "humidity": "70"
+      }
+    },
+    {
+      "type": "wokwi-gnd",
+      "id": "gndDht",
+      "top": 875,
+      "left": 1015,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-text",
+      "id": "pinMap",
+      "top": 760,
+      "left": 65,
+      "attrs": {
+        "text": "SO DO CHAN KHOP WORKTREE main.cpp\nSoil: GPIO34\nLDR: GPIO4 (ADC2/WiFi warning)\nDHT: GPIO15\nButton: GPIO14\nRelay: GPIO5 active-LOW\nBuzzer: GPIO18\nLED: GPIO23"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "realNote",
+      "top": 930,
+      "left": 405,
+      "attrs": {
+        "text": "LUU Y MACH THAT: Tat ca GND phai noi chung. Khong cap nguon cho may bom tu chan 3V3.\nDung adapter 5V-2A cho rail 5V; relay chi dong/ngat duong +5V cua bom.\nBuzzer active 5V can transistor driver; bom can diode 1N4007. LDR GPIO4 chua phu hop khi WiFi chay."
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "softwareIds",
+      "top": 720,
+      "left": 1110,
+      "attrs": {
+        "text": "ID5: WiFiManager + MQTT ONLINE/OFFLINE\nID6: Node-RED + Gmail SMTP report\nID7: Auth/session + Google Sheets\nID9: Telegram + Gemini/ChatGPT\nID10: Soil <20% -> Pushover\nID12: Append soil moi 5 phut\nID13: Google Sheets -> Line Chart\n(Cac ID nay la software/cloud, khong co day dien)"
+      }
+    },
+    {
+      "type": "wokwi-text",
+      "id": "simulationNote",
+      "top": 1010,
+      "left": 405,
+      "attrs": {
+        "text": "WOKWI: can build RUNNING_ON_WOKWI=1. DHT22 proxy khong mo phong dung firmware DHT11; day la so do noi day/tham khao lap that."
+      }
+    }
+  ],
+  "connections": [
+    [
+      "adapter5v:VCC",
+      "esp:VIN",
+      "red",
+      [
+        "v40",
+        "h40",
+        "*"
+      ]
+    ],
+    [
+      "gndEsp:GND",
+      "esp:GND.1",
+      "black",
+      [
+        "v40",
+        "h-15",
+        "*"
+      ]
+    ],
+    [
+      "ldr:AO",
+      "esp:D4",
+      "orange",
+      [
+        "h115",
+        "v15",
+        "*",
+        "h-55"
+      ]
+    ],
+    [
+      "ldr:VCC",
+      "esp:3V3",
+      "red",
+      [
+        "h70",
+        "v390",
+        "h250",
+        "*",
+        "v210",
+        "h-40"
+      ]
+    ],
+    [
+      "ldr:GND",
+      "gndLdr:GND",
+      "black",
+      [
+        "h-60",
+        "v30"
+      ]
+    ],
+    [
+      "soil:SIG",
+      "esp:D34",
+      "blue",
+      [
+        "h115",
+        "v-20",
+        "*",
+        "h-55"
+      ]
+    ],
+    [
+      "soil:VCC",
+      "esp:3V3",
+      "red",
+      [
+        "h70",
+        "v180",
+        "h250",
+        "*",
+        "v190",
+        "h-30"
+      ]
+    ],
+    [
+      "soil:GND",
+      "gndSoil:GND",
+      "black",
+      [
+        "h-60",
+        "v25"
+      ]
+    ],
+    [
+      "button:1.l",
+      "esp:3V3",
+      "red",
+      [
+        "h-40",
+        "v520",
+        "h-250",
+        "*",
+        "v180",
+        "h25"
+      ]
+    ],
+    [
+      "button:2.r",
+      "esp:D14",
+      "purple",
+      [
+        "h-70",
+        "v10",
+        "*",
+        "h35"
+      ]
+    ],
+    [
+      "button:2.r",
+      "buttonPulldown:1",
+      "purple",
+      [
+        "v50",
+        "h20"
+      ]
+    ],
+    [
+      "buttonPulldown:2",
+      "gndButton:GND",
+      "black",
+      [
+        "v25"
+      ]
+    ],
+    [
+      "esp:D5",
+      "relay:IN",
+      "cyan",
+      [
+        "h180",
+        "v15",
+        "*",
+        "h-35"
+      ]
+    ],
+    [
+      "relay:VCC",
+      "relay5v:VCC",
+      "red",
+      [
+        "h55",
+        "v-25"
+      ]
+    ],
+    [
+      "relay:COM",
+      "relay5v:VCC",
+      "red",
+      [
+        "h95",
+        "v-70"
+      ]
+    ],
+    [
+      "relay:GND",
+      "gndRelay:GND",
+      "black",
+      [
+        "v35"
+      ]
+    ],
+    [
+      "relay:NO",
+      "pumpLoadR:1",
+      "green",
+      [
+        "h110",
+        "v20",
+        "*",
+        "h-20"
+      ]
+    ],
+    [
+      "pumpLoadR:2",
+      "pumpLoadLed:A",
+      "green",
+      [
+        "h20"
+      ]
+    ],
+    [
+      "pumpLoadLed:C",
+      "gndPump:GND",
+      "black",
+      [
+        "h15",
+        "v35"
+      ]
+    ],
+    [
+      "esp:D18",
+      "buzzer:2",
+      "magenta",
+      [
+        "h120",
+        "v20",
+        "*",
+        "h-25"
+      ]
+    ],
+    [
+      "buzzer:1",
+      "gndBuzzer:GND",
+      "black",
+      [
+        "v25"
+      ]
+    ],
+    [
+      "esp:D23",
+      "ledR:1",
+      "yellow",
+      [
+        "h120",
+        "v120",
+        "*",
+        "h-25"
+      ]
+    ],
+    [
+      "ledR:2",
+      "led:A",
+      "yellow",
+      [
+        "h20"
+      ]
+    ],
+    [
+      "led:C",
+      "gndLed:GND",
+      "black",
+      [
+        "h15",
+        "v35"
+      ]
+    ],
+    [
+      "esp:D15",
+      "dht:SDA",
+      "green",
+      [
+        "h130",
+        "v250",
+        "*",
+        "h-30"
+      ]
+    ],
+    [
+      "dht:VCC",
+      "esp:3V3",
+      "red",
+      [
+        "h-80",
+        "v80",
+        "h-290",
+        "*",
+        "v240",
+        "h-25"
+      ]
+    ],
+    [
+      "dht:GND",
+      "gndDht:GND",
+      "black",
+      [
+        "h40",
+        "v25"
+      ]
+    ]
+  ],
+  "serialMonitor": {
+    "display": "terminal"
+  },
+  "dependencies": {}
+}
