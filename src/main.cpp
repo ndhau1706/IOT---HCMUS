@@ -3,32 +3,22 @@
 #include <Preferences.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
-
-#ifndef RUNNING_ON_WOKWI
-#define RUNNING_ON_WOKWI 0
-#endif
-
-#if !RUNNING_ON_WOKWI
 #include <WiFiManager.h>
-#endif
 
 // ============================================================
 // CORE - CONFIGURATION
 // ============================================================
 const char *FIRMWARE_VERSION = "2.0.0";
-const char *WOKWI_SSID = "Wokwi-GUEST";
-const char *WOKWI_PASSWORD = "";
 const char *WIFI_CONFIG_AP_NAME = "ESP32_VuonThongMinh_Nhom17";
 
 const char *MQTT_SERVER = "broker.hivemq.com";
 const uint16_t MQTT_PORT = 1883;
 
 const char *TOPIC_SOIL_PERCENT = "doan_vuon/doam_dat";
-const char *TOPIC_SOIL_RAW = "doan_vuon/doam_dat/raw";
 const char *TOPIC_TEMPERATURE = "doan_vuon/nhietdo_khongkhi";
 const char *TOPIC_AIR_HUMIDITY = "doan_vuon/doam_khongkhi";
 const char *TOPIC_LIGHT_RAW = "doan_vuon/anhsang";
-const char *TOPIC_LIGHT_STATUS = "doan_vuon/anhsang/trangthai";
+
 const char *TOPIC_PUMP_SET = "doan_vuon/pump/set";
 const char *TOPIC_PUMP_STATE = "doan_vuon/pump/state";
 const char *TOPIC_PUMP_EVENT = "doan_vuon/pump/event";
@@ -92,17 +82,9 @@ bool isOffCommand(const String &message) {
          message == "STOP" || message == "FALSE";
 }
 
-int readAnalogAverage(uint8_t pin, uint8_t sampleCount = 10) {
-  uint32_t total = 0;
-  for (uint8_t index = 0; index < sampleCount; ++index) {
-    total += analogRead(pin);
-    delay(2);
-  }
-  return static_cast<int>(total / sampleCount);
-}
-
 // ============================================================
-// ID 1 - SOIL MOISTURE
+// ID 1 - SOIL MOISTURE (LOAN)
+// analogRead() -> map() -> constrain() -> MQTT publish
 // ============================================================
 const uint8_t SOIL_PIN = 34;
 const int SOIL_WET_RAW = 1300;
@@ -112,29 +94,36 @@ int latestSoilRaw = 0;
 int latestSoilPercent = 0;
 bool latestSoilValid = false;
 
-int convertSoilRawToPercent(int rawValue) {
-  long percent = map(rawValue, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
-  return constrain(static_cast<int>(percent), 0, 100);
-}
-
 void readAndPublishSoilMoisture() {
-  latestSoilRaw = readAnalogAverage(SOIL_PIN);
-  latestSoilPercent = convertSoilRawToPercent(latestSoilRaw);
+  // 1. Đọc trực tiếp giá trị ADC từ cảm biến độ ẩm đất
+  latestSoilRaw = analogRead(SOIL_PIN);
+
+  // 2. Chuyển giá trị ADC đã hiệu chuẩn sang phần trăm độ ẩm
+  latestSoilPercent =
+      map(latestSoilRaw, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
+
+  // 3. Giới hạn kết quả trong khoảng 0 - 100%
+  latestSoilPercent = constrain(latestSoilPercent, 0, 100);
+
+  // Giữ biến valid vì phần telemetry chung của nhóm đang sử dụng
   latestSoilValid = latestSoilRaw > 0 && latestSoilRaw < 4095;
 
+  // 4. Chỉ gửi phần trăm độ ẩm lên topic riêng của ID1 để Node-RED hiển thị
   publishRetained(TOPIC_SOIL_PERCENT, String(latestSoilPercent));
-  publishRetained(TOPIC_SOIL_RAW, String(latestSoilRaw));
 
-  Serial.printf("[ID 1] Soil raw=%d percent=%d valid=%s\n", latestSoilRaw,
-                latestSoilPercent, latestSoilValid ? "true" : "false");
+  // latestSoilRaw vẫn được giữ để hiệu chuẩn/debug và dùng trong telemetry chung.
+
+  Serial.print("[ID 1 - Loan] Soil raw=");
+  Serial.print(latestSoilRaw);
+  Serial.print(" percent=");
+  Serial.print(latestSoilPercent);
+  Serial.println("%");
 }
 
 // ============================================================
 // ID 2 - WATER PUMP
 // ============================================================
 const uint8_t RELAY_PIN = 32;
-const uint8_t RELAY_ACTIVE_LEVEL = LOW;
-const uint8_t RELAY_INACTIVE_LEVEL = HIGH;
 const unsigned long PUMP_MAX_RUNTIME_MS = 30000;
 
 bool pumpIsOn = false;
@@ -143,7 +132,7 @@ uint32_t pumpActivationCount = 0;
 unsigned long pumpStartedAt = 0;
 
 void writeRelay(bool turnOn) {
-  digitalWrite(RELAY_PIN, turnOn ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
+  digitalWrite(RELAY_PIN, turnOn ? HIGH : LOW);
 }
 
 void publishPumpState() {
@@ -175,8 +164,7 @@ void setPump(bool turnOn, const char *reason) {
   }
 
   publishPumpState();
-  Serial.printf("[ID 2] Pump=%s reason=%s\n", pumpIsOn ? "ON" : "OFF",
-                reason);
+  Serial.printf("[ID 2] Pump=%s reason=%s\n", pumpIsOn ? "ON" : "OFF", reason);
 }
 
 void handlePumpCommand(const String &message) {
@@ -267,26 +255,14 @@ const unsigned long WIFI_PORTAL_RUNTIME_MS = 180000;
 unsigned long lastWifiReconnectAt = 0;
 unsigned long wifiDisconnectedAt = 0;
 
-#if !RUNNING_ON_WOKWI
 WiFiManager wifiManager;
 bool wifiPortalActive = false;
 unsigned long wifiPortalStartedAt = 0;
-#endif
 
 void connectWifiAtStartup() {
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
 
-#if RUNNING_ON_WOKWI
-  WiFi.begin(WOKWI_SSID, WOKWI_PASSWORD);
-  unsigned long startedAt = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < 30000) {
-    delay(250);
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    ESP.restart();
-  }
-#else
   wifiManager.setConnectTimeout(20);
   wifiManager.setConfigPortalTimeout(180);
   wifiManager.setConfigPortalBlocking(true);
@@ -294,13 +270,11 @@ void connectWifiAtStartup() {
     delay(1000);
     ESP.restart();
   }
-#endif
 
   Serial.printf("[ID 5] WiFi connected IP=%s RSSI=%d\n",
                 WiFi.localIP().toString().c_str(), WiFi.RSSI());
 }
 
-#if !RUNNING_ON_WOKWI
 void startRuntimeWifiPortal() {
   wifiManager.setConfigPortalBlocking(false);
   wifiManager.startConfigPortal(WIFI_CONFIG_AP_NAME);
@@ -316,17 +290,14 @@ void stopRuntimeWifiPortal() {
   wifiManager.setConfigPortalBlocking(true);
   wifiPortalActive = false;
 }
-#endif
 
 void maintainWifiConnection() {
   if (WiFi.status() == WL_CONNECTED) {
     wifiDisconnectedAt = 0;
-#if !RUNNING_ON_WOKWI
     if (wifiPortalActive) {
       stopRuntimeWifiPortal();
       Serial.println("[ID 5] WiFi reconfigured successfully");
     }
-#endif
     return;
   }
 
@@ -340,7 +311,6 @@ void maintainWifiConnection() {
     Serial.println("[ID 5] WiFi disconnected");
   }
 
-#if !RUNNING_ON_WOKWI
   if (wifiPortalActive) {
     wifiManager.process();
     if (now - wifiPortalStartedAt >= WIFI_PORTAL_RUNTIME_MS) {
@@ -350,66 +320,45 @@ void maintainWifiConnection() {
     }
     return;
   }
-#endif
 
   if (now - lastWifiReconnectAt >= WIFI_RECONNECT_INTERVAL_MS) {
     lastWifiReconnectAt = now;
     WiFi.reconnect();
   }
 
-#if !RUNNING_ON_WOKWI
   if (now - wifiDisconnectedAt >= WIFI_PORTAL_START_DELAY_MS) {
     startRuntimeWifiPortal();
   }
-#endif
 }
 
 // ============================================================
 // ID 8 - WEB-CONTROLLED BUZZER
 // ============================================================
 const uint8_t BUZZER_PIN = 18;
-const uint8_t BUZZER_ACTIVE_LEVEL = HIGH;
-const uint8_t BUZZER_INACTIVE_LEVEL = LOW;
 const unsigned long BUZZER_DURATION_MS = 5000;
-const uint16_t WOKWI_BUZZER_FREQUENCY = 2000;
 
 bool buzzerIsOn = false;
 unsigned long buzzerStartedAt = 0;
-
-void buzzerHardwareOn() {
-#if RUNNING_ON_WOKWI
-  tone(BUZZER_PIN, WOKWI_BUZZER_FREQUENCY);
-#else
-  digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_LEVEL);
-#endif
-}
-
-void buzzerHardwareOff() {
-#if RUNNING_ON_WOKWI
-  noTone(BUZZER_PIN);
-#endif
-  digitalWrite(BUZZER_PIN, BUZZER_INACTIVE_LEVEL);
-}
 
 void publishBuzzerState() {
   publishRetained(TOPIC_BUZZER_STATE, buzzerIsOn ? "ON" : "OFF");
 }
 
 void startBuzzer() {
-  buzzerHardwareOn();
+  digitalWrite(BUZZER_PIN, HIGH);
   buzzerIsOn = true;
   buzzerStartedAt = millis();
   publishBuzzerState();
   Serial.println("[ID 8] Buzzer=ON");
 }
 
-void stopBuzzer(const char *reason) {
-  buzzerHardwareOff();
+void stopBuzzer() {
+  digitalWrite(BUZZER_PIN, LOW);
   bool wasOn = buzzerIsOn;
   buzzerIsOn = false;
   publishBuzzerState();
   if (wasOn) {
-    Serial.printf("[ID 8] Buzzer=OFF reason=%s\n", reason);
+    Serial.printf("[ID 8] Buzzer=OFF\n");
   }
 }
 
@@ -417,7 +366,7 @@ void handleBuzzerCommand(const String &message) {
   if (isOnCommand(message)) {
     startBuzzer();
   } else if (isOffCommand(message)) {
-    stopBuzzer("MQTT command");
+    stopBuzzer();
   } else if (!message.isEmpty()) {
     Serial.println("[ID 8] Invalid buzzer command");
   }
@@ -425,7 +374,7 @@ void handleBuzzerCommand(const String &message) {
 
 void maintainBuzzerTimer() {
   if (buzzerIsOn && millis() - buzzerStartedAt >= BUZZER_DURATION_MS) {
-    stopBuzzer("timer completed");
+    stopBuzzer();
   }
 }
 
@@ -433,29 +382,15 @@ void maintainBuzzerTimer() {
 // ID 11 - LIGHT SENSOR
 // ============================================================
 const uint8_t LDR_PIN = 35;
-const int LIGHT_SUNNY_THRESHOLD = 2200;
-const bool LIGHT_HIGH_VALUE_IS_SUNNY = true;
 
 int latestLightRaw = 0;
-bool latestLightValid = false;
-
-bool isSunnyFromRaw(int rawValue) {
-  return LIGHT_HIGH_VALUE_IS_SUNNY ? rawValue >= LIGHT_SUNNY_THRESHOLD
-                                   : rawValue <= LIGHT_SUNNY_THRESHOLD;
-}
 
 void readAndPublishLight() {
-  latestLightRaw = readAnalogAverage(LDR_PIN);
-  latestLightValid = latestLightRaw > 0 && latestLightRaw < 4095;
-  bool sunny = isSunnyFromRaw(latestLightRaw);
+  latestLightRaw = analogRead(LDR_PIN);
 
   publishRetained(TOPIC_LIGHT_RAW, String(latestLightRaw));
-  publishRetained(TOPIC_LIGHT_STATUS,
-                  sunny ? "Troi dang nang" : "Troi mat");
 
-  Serial.printf("[ID 11] Light raw=%d status=%s valid=%s\n", latestLightRaw,
-                sunny ? "SUNNY" : "COOL",
-                latestLightValid ? "true" : "false");
+  Serial.printf("[ID 11] Light raw=%d\n", latestLightRaw);
 }
 
 // ============================================================
@@ -487,7 +422,6 @@ void publishTelemetrySnapshot() {
   appendNullableFloat(payload, "air_humidity", latestAirHumidity, latestDhtValid);
   payload += ",\"dht_valid\":" + String(latestDhtValid ? "true" : "false");
   payload += ",\"light_raw\":" + String(latestLightRaw);
-  payload += ",\"light_valid\":" + String(latestLightValid ? "true" : "false");
   payload += ",\"pump\":\"" + String(pumpIsOn ? "ON" : "OFF") + "\"";
   payload += ",\"pump_count\":" + String(pumpActivationCount);
   payload += ",\"buzzer\":\"" + String(buzzerIsOn ? "ON" : "OFF") + "\"";
@@ -593,11 +527,12 @@ void publishAllSensorData() {
 // CORE - ARDUINO LIFECYCLE
 // ============================================================
 void setup() {
+  pinMode(RELAY_PIN, OUTPUT);
+
   Serial.begin(115200);
   delay(200);
 
   pinMode(SOIL_PIN, INPUT);
-  pinMode(RELAY_PIN, OUTPUT);
   pinMode(DHT_PIN, INPUT);
   pinMode(BUTTON_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
@@ -606,7 +541,7 @@ void setup() {
 
   writeRelay(false);
   digitalWrite(LED_PIN, LOW);
-  buzzerHardwareOff();
+  digitalWrite(BUZZER_PIN, LOW);
 
   lastButtonReading = digitalRead(BUTTON_PIN);
   stableButtonState = lastButtonReading;
