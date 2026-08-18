@@ -24,7 +24,6 @@ const char *MQTT_SERVER = "broker.hivemq.com";
 const uint16_t MQTT_PORT = 1883;
 
 const char *TOPIC_SOIL_PERCENT = "doan_vuon/doam_dat";
-const char *TOPIC_SOIL_RAW = "doan_vuon/doam_dat/raw";
 const char *TOPIC_TEMPERATURE = "doan_vuon/nhietdo_khongkhi";
 const char *TOPIC_AIR_HUMIDITY = "doan_vuon/doam_khongkhi";
 const char *TOPIC_LIGHT_RAW = "doan_vuon/anhsang";
@@ -102,7 +101,8 @@ int readAnalogAverage(uint8_t pin, uint8_t sampleCount = 10) {
 }
 
 // ============================================================
-// ID 1 - SOIL MOISTURE
+// ID 1 - SOIL MOISTURE (LOAN)
+// analogRead() -> map() -> constrain() -> MQTT publish
 // ============================================================
 const uint8_t SOIL_PIN = 34;
 const int SOIL_WET_RAW = 1300;
@@ -112,29 +112,38 @@ int latestSoilRaw = 0;
 int latestSoilPercent = 0;
 bool latestSoilValid = false;
 
-int convertSoilRawToPercent(int rawValue) {
-  long percent = map(rawValue, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
-  return constrain(static_cast<int>(percent), 0, 100);
-}
-
 void readAndPublishSoilMoisture() {
-  latestSoilRaw = readAnalogAverage(SOIL_PIN);
-  latestSoilPercent = convertSoilRawToPercent(latestSoilRaw);
+  // 1. Đọc trực tiếp giá trị ADC từ cảm biến độ ẩm đất
+  latestSoilRaw = analogRead(SOIL_PIN);
+
+  // 2. Chuyển giá trị ADC đã hiệu chuẩn sang phần trăm độ ẩm
+  latestSoilPercent =
+      map(latestSoilRaw, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
+
+  // 3. Giới hạn kết quả trong khoảng 0 - 100%
+  latestSoilPercent = constrain(latestSoilPercent, 0, 100);
+
+  // Giữ biến valid vì phần telemetry chung của nhóm đang sử dụng
   latestSoilValid = latestSoilRaw > 0 && latestSoilRaw < 4095;
 
+  // 4. Chỉ gửi phần trăm độ ẩm lên topic riêng của ID1 để Node-RED hiển thị
   publishRetained(TOPIC_SOIL_PERCENT, String(latestSoilPercent));
-  publishRetained(TOPIC_SOIL_RAW, String(latestSoilRaw));
 
-  Serial.printf("[ID 1] Soil raw=%d percent=%d valid=%s\n", latestSoilRaw,
-                latestSoilPercent, latestSoilValid ? "true" : "false");
+  // latestSoilRaw vẫn được giữ để hiệu chuẩn/debug và dùng trong telemetry chung.
+
+  Serial.print("[ID 1 - Loan] Soil raw=");
+  Serial.print(latestSoilRaw);
+  Serial.print(" percent=");
+  Serial.print(latestSoilPercent);
+  Serial.println("%");
 }
 
 // ============================================================
 // ID 2 - WATER PUMP
 // ============================================================
 const uint8_t RELAY_PIN = 32;
-const uint8_t RELAY_ACTIVE_LEVEL = LOW;
-const uint8_t RELAY_INACTIVE_LEVEL = HIGH;
+const uint8_t RELAY_ACTIVE_LEVEL = HIGH;
+const uint8_t RELAY_INACTIVE_LEVEL = LOW;
 const unsigned long PUMP_MAX_RUNTIME_MS = 30000;
 
 bool pumpIsOn = false;
@@ -451,7 +460,7 @@ void readAndPublishLight() {
 
   publishRetained(TOPIC_LIGHT_RAW, String(latestLightRaw));
   publishRetained(TOPIC_LIGHT_STATUS,
-                  sunny ? "Troi dang nang" : "Troi mat");
+                  sunny ? "☀️ Trời đang nắng" : "☁️ Trời mát");
 
   Serial.printf("[ID 11] Light raw=%d status=%s valid=%s\n", latestLightRaw,
                 sunny ? "SUNNY" : "COOL",
@@ -593,11 +602,13 @@ void publishAllSensorData() {
 // CORE - ARDUINO LIFECYCLE
 // ============================================================
 void setup() {
+  digitalWrite(RELAY_PIN, RELAY_INACTIVE_LEVEL);
+  pinMode(RELAY_PIN, OUTPUT);
+
   Serial.begin(115200);
   delay(200);
 
   pinMode(SOIL_PIN, INPUT);
-  pinMode(RELAY_PIN, OUTPUT);
   pinMode(DHT_PIN, INPUT);
   pinMode(BUTTON_PIN, INPUT);
   pinMode(LED_PIN, OUTPUT);
