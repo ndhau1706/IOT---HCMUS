@@ -2,3 +2,5 @@
 # See https://docs.wokwi.com/guides/libraries
 
 PubSubClient
+DHT sensor library
+Adafruit Unified Sensor

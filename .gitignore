@@ -1,0 +1,10 @@
+# PlatformIO build output
+/.pio/
+
+# Local editor and agent state
+/.vscode/
+/.agents/
+/.codex/
+
+# Generated/reference artifacts (keep local only)
+/artifacts/

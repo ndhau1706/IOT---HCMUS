@@ -1,289 +1,659 @@
 #include <Arduino.h>
-#include <WiFi.h>
+#include <DHT.h>
+#include <Preferences.h>
 #include <PubSubClient.h>
+#include <WiFi.h>
 
-/*
-  DỰ ÁN: VƯỜN THÔNG MINH IOT
+#ifndef RUNNING_ON_WOKWI
+#define RUNNING_ON_WOKWI 0
+#endif
 
-  Chức năng đang có:
-  1. Đọc độ ẩm đất từ biến trở/cảm biến ở chân GPIO34
-  2. Gửi dữ liệu độ ẩm lên MQTT
-  3. Yêu cầu nâng cao 1:
-     Nút nhấn vật lý -> ESP32 -> Đèn LED
+#if !RUNNING_ON_WOKWI
+#include <WiFiManager.h>
+#endif
 
-  Cải tiến:
-  - Nhấn nút lần 1: LED bật
-  - Nhấn nút lần 2: LED tắt
-  - Giống công tắc đèn thực tế hơn
-*/
+// ============================================================
+// CORE - CONFIGURATION
+// ============================================================
+const char *FIRMWARE_VERSION = "2.0.0";
+const char *WOKWI_SSID = "Wokwi-GUEST";
+const char *WOKWI_PASSWORD = "";
+const char *WIFI_CONFIG_AP_NAME = "ESP32_VuonThongMinh_Nhom17";
 
-// =======================
-// 1. Cấu hình WiFi
-// =======================
+const char *MQTT_SERVER = "broker.hivemq.com";
+const uint16_t MQTT_PORT = 1883;
 
-const char* ssid = "Wokwi-GUEST";
-const char* password = "";
+const char *TOPIC_SOIL_PERCENT = "doan_vuon/doam_dat";
+const char *TOPIC_SOIL_RAW = "doan_vuon/doam_dat/raw";
+const char *TOPIC_TEMPERATURE = "doan_vuon/nhietdo_khongkhi";
+const char *TOPIC_AIR_HUMIDITY = "doan_vuon/doam_khongkhi";
+const char *TOPIC_LIGHT_RAW = "doan_vuon/anhsang";
+const char *TOPIC_LIGHT_STATUS = "doan_vuon/anhsang/trangthai";
+const char *TOPIC_PUMP_SET = "doan_vuon/pump/set";
+const char *TOPIC_PUMP_STATE = "doan_vuon/pump/state";
+const char *TOPIC_PUMP_EVENT = "doan_vuon/pump/event";
+const char *TOPIC_PUMP_COUNT = "doan_vuon/pump/count";
+const char *TOPIC_BUZZER_SET = "doan_vuon/buzzer/set";
+const char *TOPIC_BUZZER_LEGACY = "doan_vuon/coi";
+const char *TOPIC_BUZZER_STATE = "doan_vuon/buzzer/state";
+const char *TOPIC_WIFI_STATUS = "doan_vuon/status/wifi";
+const char *TOPIC_SYSTEM_STATUS = "doan_vuon/status/system";
+const char *TOPIC_TELEMETRY = "doan_vuon/telemetry";
 
-// =======================
-// 2. Cấu hình MQTT
-// =======================
+const unsigned long SENSOR_PUBLISH_INTERVAL_MS = 5000;
+const unsigned long MQTT_RECONNECT_INTERVAL_MS = 3000;
+const unsigned long WIFI_RECONNECT_INTERVAL_MS = 5000;
 
-const char* mqtt_server = "broker.hivemq.com";
-const char* topic_doam = "doan_vuon/doam_dat";
+WiFiClient wifiClient;
+PubSubClient mqttClient(wifiClient);
+Preferences preferences;
 
-// Tạo WiFi client và MQTT client
-WiFiClient espClient;
-PubSubClient client(espClient);
+unsigned long lastSensorPublishAt = 0;
+unsigned long lastMqttReconnectAt = 0;
 
-// =======================
-// 3. Khai báo chân linh kiện
-// =======================
+bool publishMessage(const char *topic, const String &payload, bool retained) {
+  if (!mqttClient.connected()) {
+    return false;
+  }
 
-// Chân đọc độ ẩm đất
-// Trong Wokwi bạn đang dùng biến trở thay cho cảm biến độ ẩm
-const int SOIL_PIN = 34;
+  bool published = mqttClient.publish(topic, payload.c_str(), retained);
+  if (!published) {
+    Serial.printf("[MQTT] Publish failed: %s\n", topic);
+  }
+  return published;
+}
 
-// Chân nút nhấn
-// Dùng GPIO4, tương ứng D4 trên một số sơ đồ
-const int BUTTON_PIN = 14;
+bool publishRetained(const char *topic, const String &payload) {
+  return publishMessage(topic, payload, true);
+}
 
-// Chân đèn LED
-// Bạn đang dùng chân 12 trong code cũ
-const int LED_PIN = 12;
+bool publishNonRetained(const char *topic, const String &payload) {
+  return publishMessage(topic, payload, false);
+}
 
-// =======================
-// 4. Biến xử lý nút nhấn dạng công tắc
-// =======================
+String normalizePayload(const byte *payload, unsigned int length) {
+  String message;
+  message.reserve(length);
+  for (unsigned int index = 0; index < length; ++index) {
+    message += static_cast<char>(payload[index]);
+  }
+  message.trim();
+  message.toUpperCase();
+  return message;
+}
 
-// Lưu trạng thái hiện tại của LED
-// false = tắt, true = bật
-bool ledState = false;
+bool isOnCommand(const String &message) {
+  return message == "ON" || message == "1" || message == "BAT" ||
+         message == "START" || message == "TRUE" || message == "KEU";
+}
 
-// Lưu giá trị đọc nút ở lần đọc trước
+bool isOffCommand(const String &message) {
+  return message == "OFF" || message == "0" || message == "TAT" ||
+         message == "STOP" || message == "FALSE";
+}
+
+int readAnalogAverage(uint8_t pin, uint8_t sampleCount = 10) {
+  uint32_t total = 0;
+  for (uint8_t index = 0; index < sampleCount; ++index) {
+    total += analogRead(pin);
+    delay(2);
+  }
+  return static_cast<int>(total / sampleCount);
+}
+
+// ============================================================
+// ID 1 - SOIL MOISTURE
+// ============================================================
+const uint8_t SOIL_PIN = 34;
+const int SOIL_WET_RAW = 1300;
+const int SOIL_DRY_RAW = 3200;
+
+int latestSoilRaw = 0;
+int latestSoilPercent = 0;
+bool latestSoilValid = false;
+
+int convertSoilRawToPercent(int rawValue) {
+  long percent = map(rawValue, SOIL_DRY_RAW, SOIL_WET_RAW, 0, 100);
+  return constrain(static_cast<int>(percent), 0, 100);
+}
+
+void readAndPublishSoilMoisture() {
+  latestSoilRaw = readAnalogAverage(SOIL_PIN);
+  latestSoilPercent = convertSoilRawToPercent(latestSoilRaw);
+  latestSoilValid = latestSoilRaw > 0 && latestSoilRaw < 4095;
+
+  publishRetained(TOPIC_SOIL_PERCENT, String(latestSoilPercent));
+  publishRetained(TOPIC_SOIL_RAW, String(latestSoilRaw));
+
+  Serial.printf("[ID 1] Soil raw=%d percent=%d valid=%s\n", latestSoilRaw,
+                latestSoilPercent, latestSoilValid ? "true" : "false");
+}
+
+// ============================================================
+// ID 2 - WATER PUMP
+// ============================================================
+const uint8_t RELAY_PIN = 32;
+const uint8_t RELAY_ACTIVE_LEVEL = LOW;
+const uint8_t RELAY_INACTIVE_LEVEL = HIGH;
+const unsigned long PUMP_MAX_RUNTIME_MS = 30000;
+
+bool pumpIsOn = false;
+bool pumpCountStorageReady = false;
+uint32_t pumpActivationCount = 0;
+unsigned long pumpStartedAt = 0;
+
+void writeRelay(bool turnOn) {
+  digitalWrite(RELAY_PIN, turnOn ? RELAY_ACTIVE_LEVEL : RELAY_INACTIVE_LEVEL);
+}
+
+void publishPumpState() {
+  publishRetained(TOPIC_PUMP_STATE, pumpIsOn ? "ON" : "OFF");
+  publishRetained(TOPIC_PUMP_COUNT, String(pumpActivationCount));
+}
+
+void savePumpCount() {
+  if (pumpCountStorageReady &&
+      preferences.putUInt("pump_count", pumpActivationCount) == 0) {
+    Serial.println("[ID 2] Failed to save pump count");
+  }
+}
+
+void setPump(bool turnOn, const char *reason) {
+  if (pumpIsOn == turnOn) {
+    publishPumpState();
+    return;
+  }
+
+  pumpIsOn = turnOn;
+  writeRelay(pumpIsOn);
+
+  if (pumpIsOn) {
+    pumpStartedAt = millis();
+    ++pumpActivationCount;
+    savePumpCount();
+    publishNonRetained(TOPIC_PUMP_EVENT, "ON");
+  }
+
+  publishPumpState();
+  Serial.printf("[ID 2] Pump=%s reason=%s\n", pumpIsOn ? "ON" : "OFF",
+                reason);
+}
+
+void handlePumpCommand(const String &message) {
+  if (isOnCommand(message)) {
+    setPump(true, "MQTT command");
+  } else if (isOffCommand(message)) {
+    setPump(false, "MQTT command");
+  } else if (!message.isEmpty()) {
+    Serial.println("[ID 2] Invalid pump command");
+  }
+}
+
+void maintainPumpSafety() {
+  if (pumpIsOn && millis() - pumpStartedAt >= PUMP_MAX_RUNTIME_MS) {
+    setPump(false, "safety timeout");
+  }
+}
+
+// ============================================================
+// ID 3 - DHT11
+// ============================================================
+const uint8_t DHT_PIN = 15;
+#define DHT_TYPE DHT11
+
+DHT dht(DHT_PIN, DHT_TYPE);
+float latestTemperature = NAN;
+float latestAirHumidity = NAN;
+bool latestDhtValid = false;
+
+void readAndPublishDht11() {
+  float temperature = dht.readTemperature();
+  float humidity = dht.readHumidity();
+
+  latestDhtValid = !isnan(temperature) && !isnan(humidity);
+  if (!latestDhtValid) {
+    latestTemperature = NAN;
+    latestAirHumidity = NAN;
+    Serial.println("[ID 3] DHT11 read failed");
+    return;
+  }
+
+  latestTemperature = temperature;
+  latestAirHumidity = humidity;
+  publishRetained(TOPIC_TEMPERATURE, String(latestTemperature, 1));
+  publishRetained(TOPIC_AIR_HUMIDITY, String(latestAirHumidity, 1));
+
+  Serial.printf("[ID 3] Temperature=%.1f humidity=%.1f\n", latestTemperature,
+                latestAirHumidity);
+}
+
+// ============================================================
+// ID 4 - PHYSICAL BUTTON AND LED
+// ============================================================
+const uint8_t BUTTON_PIN = 14;
+const uint8_t LED_PIN = 23;
+const uint8_t BUTTON_ACTIVE_LEVEL = HIGH;
+const unsigned long BUTTON_DEBOUNCE_MS = 40;
+
 int lastButtonReading = LOW;
-
-// Lưu trạng thái nút đã ổn định sau chống dội
 int stableButtonState = LOW;
+unsigned long lastButtonChangeAt = 0;
 
-// Thời điểm gần nhất nút thay đổi trạng thái
-unsigned long lastDebounceTime = 0;
-
-// Thời gian chống dội nút, đơn vị mili giây
-const unsigned long debounceDelay = 50;
-
-// =======================
-// 5. Biến gửi MQTT theo chu kỳ
-// =======================
-
-// Lưu thời điểm gửi dữ liệu gần nhất
-unsigned long lastPublishTime = 0;
-
-// Chu kỳ gửi độ ẩm lên MQTT: 2000 ms = 2 giây
-const unsigned long publishInterval = 2000;
-
-// Lưu thời điểm thử kết nối MQTT gần nhất
-unsigned long lastMqttReconnectTime = 0;
-
-// Chu kỳ thử kết nối lại MQTT
-const unsigned long mqttReconnectInterval = 3000;
-
-// =======================
-// 6. Hàm kết nối WiFi
-// =======================
-
-void setup_wifi() {
-  Serial.print("Đang kết nối WiFi");
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid, password);
-
-  // Chờ WiFi kết nối
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-
-  Serial.println();
-  Serial.println("Kết nối WiFi thành công!");
-  Serial.print("Địa chỉ IP: ");
-  Serial.println(WiFi.localIP());
-}
-
-// =======================
-// 7. Hàm kết nối MQTT
-// =======================
-
-void reconnectMQTT() {
-  // Nếu WiFi chưa kết nối thì không kết nối MQTT được
-  if (WiFi.status() != WL_CONNECTED) {
-    return;
-  }
-
-  // Nếu MQTT đã kết nối rồi thì không cần làm gì nữa
-  if (client.connected()) {
-    return;
-  }
-
-  // Không thử kết nối liên tục, chỉ thử lại sau mỗi 3 giây
-  unsigned long currentTime = millis();
-
-  if (currentTime - lastMqttReconnectTime < mqttReconnectInterval) {
-    return;
-  }
-
-  lastMqttReconnectTime = currentTime;
-
-  Serial.print("Đang kết nối MQTT...");
-
-  // Tạo client ID ngẫu nhiên để tránh trùng với thiết bị khác
-  String clientId = "ESP32Client-";
-  clientId += String(random(0xffff), HEX);
-
-  if (client.connect(clientId.c_str())) {
-    Serial.println(" Đã kết nối MQTT!");
-  } else {
-    Serial.print(" Thất bại, mã lỗi: ");
-    Serial.println(client.state());
-  }
-}
-
-// =======================
-// 8. Hàm xử lý nút nhấn và LED
-// =======================
-
-void xuLyNutNhanVaLed() {
-  /*
-    Mạch nút nhấn đang giả định kiểu PULL-DOWN:
-
-    - Một chân nút nối 3.3V
-    - Chân còn lại nối GPIO4
-    - Từ GPIO4 có điện trở kéo xuống GND
-
-    Khi chưa bấm nút: GPIO4 đọc LOW
-    Khi bấm nút: GPIO4 đọc HIGH
-  */
-
+void handlePhysicalButtonAndLed() {
   int reading = digitalRead(BUTTON_PIN);
 
-  // Nếu trạng thái đọc được thay đổi,
-  // bắt đầu tính thời gian chống dội nút
   if (reading != lastButtonReading) {
-    lastDebounceTime = millis();
+    lastButtonChangeAt = millis();
   }
 
-  // Chỉ xử lý khi tín hiệu đã ổn định đủ lâu
-  if ((millis() - lastDebounceTime) > debounceDelay) {
-
-    // Nếu trạng thái ổn định hiện tại khác trạng thái cũ
-    if (reading != stableButtonState) {
-      stableButtonState = reading;
-
-      // Chỉ đảo trạng thái LED tại thời điểm nút vừa được bấm xuống
-      // Tức là khi tín hiệu chuyển sang HIGH
-      if (stableButtonState == HIGH) {
-
-        // Đảo trạng thái LED
-        // Nếu đang tắt thì bật, nếu đang bật thì tắt
-        ledState = !ledState;
-
-        // Xuất tín hiệu ra chân LED
-        digitalWrite(LED_PIN, ledState ? HIGH : LOW);
-
-        // In ra Serial để dễ quan sát khi demo
-        if (ledState) {
-          Serial.println("Nút được bấm -> LED ĐÃ BẬT");
-        } else {
-          Serial.println("Nút được bấm -> LED ĐÃ TẮT");
-        }
-      }
-    }
+  if (millis() - lastButtonChangeAt >= BUTTON_DEBOUNCE_MS &&
+      reading != stableButtonState) {
+    stableButtonState = reading;
+    bool pressed = stableButtonState == BUTTON_ACTIVE_LEVEL;
+    digitalWrite(LED_PIN, pressed ? HIGH : LOW);
+    Serial.printf("[ID 4] Button=%s LED=%s\n", pressed ? "PRESSED" : "RELEASED",
+                  pressed ? "ON" : "OFF");
   }
 
-  // Cập nhật giá trị đọc nút lần trước
   lastButtonReading = reading;
 }
 
-// =======================
-// 9. Hàm đọc độ ẩm và gửi lên MQTT
-// =======================
+// ============================================================
+// ID 5 - WIFI MANAGER AND CONNECTION STATUS
+// ============================================================
+const unsigned long WIFI_PORTAL_START_DELAY_MS = 30000;
+const unsigned long WIFI_PORTAL_RUNTIME_MS = 180000;
 
-void guiDoAmLenMQTT() {
-  // Đọc giá trị analog từ biến trở/cảm biến độ ẩm
-  int analogValue = analogRead(SOIL_PIN);
+unsigned long lastWifiReconnectAt = 0;
+unsigned long wifiDisconnectedAt = 0;
 
-  // Chuyển giá trị analog 0 - 4095 thành phần trăm 0 - 100
-  int do_am_phan_tram = map(analogValue, 0, 4095, 0, 100);
+#if !RUNNING_ON_WOKWI
+WiFiManager wifiManager;
+bool wifiPortalActive = false;
+unsigned long wifiPortalStartedAt = 0;
+#endif
 
-  // Giới hạn giá trị trong khoảng 0 - 100 cho an toàn
-  do_am_phan_tram = constrain(do_am_phan_tram, 0, 100);
+void connectWifiAtStartup() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
 
-  // Chuyển số thành chuỗi để gửi MQTT
-  String payload = String(do_am_phan_tram);
+#if RUNNING_ON_WOKWI
+  WiFi.begin(WOKWI_SSID, WOKWI_PASSWORD);
+  unsigned long startedAt = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startedAt < 30000) {
+    delay(250);
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    ESP.restart();
+  }
+#else
+  wifiManager.setConnectTimeout(20);
+  wifiManager.setConfigPortalTimeout(180);
+  wifiManager.setConfigPortalBlocking(true);
+  if (!wifiManager.autoConnect(WIFI_CONFIG_AP_NAME)) {
+    delay(1000);
+    ESP.restart();
+  }
+#endif
 
-  // Chỉ publish khi MQTT đã kết nối
-  if (client.connected()) {
-    client.publish(topic_doam, payload.c_str());
+  Serial.printf("[ID 5] WiFi connected IP=%s RSSI=%d\n",
+                WiFi.localIP().toString().c_str(), WiFi.RSSI());
+}
+
+#if !RUNNING_ON_WOKWI
+void startRuntimeWifiPortal() {
+  wifiManager.setConfigPortalBlocking(false);
+  wifiManager.startConfigPortal(WIFI_CONFIG_AP_NAME);
+  wifiPortalActive = wifiManager.getConfigPortalActive();
+  wifiPortalStartedAt = millis();
+  Serial.println("[ID 5] WiFi configuration portal started");
+}
+
+void stopRuntimeWifiPortal() {
+  if (wifiManager.getConfigPortalActive()) {
+    wifiManager.stopConfigPortal();
+  }
+  wifiManager.setConfigPortalBlocking(true);
+  wifiPortalActive = false;
+}
+#endif
+
+void maintainWifiConnection() {
+  if (WiFi.status() == WL_CONNECTED) {
+    wifiDisconnectedAt = 0;
+#if !RUNNING_ON_WOKWI
+    if (wifiPortalActive) {
+      stopRuntimeWifiPortal();
+      Serial.println("[ID 5] WiFi reconfigured successfully");
+    }
+#endif
+    return;
   }
 
-  // In ra Serial Monitor để kiểm tra
-  Serial.print("Giá trị analog: ");
-  Serial.print(analogValue);
-  Serial.print(" | Độ ẩm đã gửi: ");
-  Serial.print(payload);
-  Serial.println("%");
+  if (pumpIsOn) {
+    setPump(false, "WiFi disconnected");
+  }
+
+  unsigned long now = millis();
+  if (wifiDisconnectedAt == 0) {
+    wifiDisconnectedAt = now;
+    Serial.println("[ID 5] WiFi disconnected");
+  }
+
+#if !RUNNING_ON_WOKWI
+  if (wifiPortalActive) {
+    wifiManager.process();
+    if (now - wifiPortalStartedAt >= WIFI_PORTAL_RUNTIME_MS) {
+      stopRuntimeWifiPortal();
+      wifiDisconnectedAt = now;
+      Serial.println("[ID 5] WiFi configuration portal stopped");
+    }
+    return;
+  }
+#endif
+
+  if (now - lastWifiReconnectAt >= WIFI_RECONNECT_INTERVAL_MS) {
+    lastWifiReconnectAt = now;
+    WiFi.reconnect();
+  }
+
+#if !RUNNING_ON_WOKWI
+  if (now - wifiDisconnectedAt >= WIFI_PORTAL_START_DELAY_MS) {
+    startRuntimeWifiPortal();
+  }
+#endif
 }
 
-// =======================
-// 10. Hàm setup
-// =======================
+// ============================================================
+// ID 8 - WEB-CONTROLLED BUZZER
+// ============================================================
+const uint8_t BUZZER_PIN = 18;
+const uint8_t BUZZER_ACTIVE_LEVEL = HIGH;
+const uint8_t BUZZER_INACTIVE_LEVEL = LOW;
+const unsigned long BUZZER_DURATION_MS = 5000;
+const uint16_t WOKWI_BUZZER_FREQUENCY = 2000;
 
+bool buzzerIsOn = false;
+unsigned long buzzerStartedAt = 0;
+
+void buzzerHardwareOn() {
+#if RUNNING_ON_WOKWI
+  tone(BUZZER_PIN, WOKWI_BUZZER_FREQUENCY);
+#else
+  digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_LEVEL);
+#endif
+}
+
+void buzzerHardwareOff() {
+#if RUNNING_ON_WOKWI
+  noTone(BUZZER_PIN);
+#endif
+  digitalWrite(BUZZER_PIN, BUZZER_INACTIVE_LEVEL);
+}
+
+void publishBuzzerState() {
+  publishRetained(TOPIC_BUZZER_STATE, buzzerIsOn ? "ON" : "OFF");
+}
+
+void startBuzzer() {
+  buzzerHardwareOn();
+  buzzerIsOn = true;
+  buzzerStartedAt = millis();
+  publishBuzzerState();
+  Serial.println("[ID 8] Buzzer=ON");
+}
+
+void stopBuzzer(const char *reason) {
+  buzzerHardwareOff();
+  bool wasOn = buzzerIsOn;
+  buzzerIsOn = false;
+  publishBuzzerState();
+  if (wasOn) {
+    Serial.printf("[ID 8] Buzzer=OFF reason=%s\n", reason);
+  }
+}
+
+void handleBuzzerCommand(const String &message) {
+  if (isOnCommand(message)) {
+    startBuzzer();
+  } else if (isOffCommand(message)) {
+    stopBuzzer("MQTT command");
+  } else if (!message.isEmpty()) {
+    Serial.println("[ID 8] Invalid buzzer command");
+  }
+}
+
+void maintainBuzzerTimer() {
+  if (buzzerIsOn && millis() - buzzerStartedAt >= BUZZER_DURATION_MS) {
+    stopBuzzer("timer completed");
+  }
+}
+
+// ============================================================
+// ID 11 - LIGHT SENSOR
+// ============================================================
+const uint8_t LDR_PIN = 35;
+const int LIGHT_SUNNY_THRESHOLD = 2200;
+const bool LIGHT_HIGH_VALUE_IS_SUNNY = true;
+
+int latestLightRaw = 0;
+bool latestLightValid = false;
+
+bool isSunnyFromRaw(int rawValue) {
+  return LIGHT_HIGH_VALUE_IS_SUNNY ? rawValue >= LIGHT_SUNNY_THRESHOLD
+                                   : rawValue <= LIGHT_SUNNY_THRESHOLD;
+}
+
+void readAndPublishLight() {
+  latestLightRaw = readAnalogAverage(LDR_PIN);
+  latestLightValid = latestLightRaw > 0 && latestLightRaw < 4095;
+  bool sunny = isSunnyFromRaw(latestLightRaw);
+
+  publishRetained(TOPIC_LIGHT_RAW, String(latestLightRaw));
+  publishRetained(TOPIC_LIGHT_STATUS,
+                  sunny ? "Troi dang nang" : "Troi mat");
+
+  Serial.printf("[ID 11] Light raw=%d status=%s valid=%s\n", latestLightRaw,
+                sunny ? "SUNNY" : "COOL",
+                latestLightValid ? "true" : "false");
+}
+
+// ============================================================
+// CORE - TELEMETRY AND MQTT
+// ============================================================
+uint32_t sampleSequence = 0;
+unsigned long lastSensorSampleAt = 0;
+
+void appendNullableFloat(String &payload, const char *name, float value,
+                         bool valid) {
+  payload += ",\"" + String(name) + "\":";
+  payload += valid ? String(value, 1) : "null";
+}
+
+void publishTelemetrySnapshot() {
+  if (!mqttClient.connected() || sampleSequence == 0) {
+    return;
+  }
+
+  String payload;
+  payload.reserve(480);
+  payload = "{\"firmware\":\"" + String(FIRMWARE_VERSION) + "\"";
+  payload += ",\"sequence\":" + String(sampleSequence);
+  payload += ",\"sample_age_ms\":" + String(millis() - lastSensorSampleAt);
+  payload += ",\"soil_percent\":" + String(latestSoilPercent);
+  payload += ",\"soil_raw\":" + String(latestSoilRaw);
+  payload += ",\"soil_valid\":" + String(latestSoilValid ? "true" : "false");
+  appendNullableFloat(payload, "temperature", latestTemperature, latestDhtValid);
+  appendNullableFloat(payload, "air_humidity", latestAirHumidity, latestDhtValid);
+  payload += ",\"dht_valid\":" + String(latestDhtValid ? "true" : "false");
+  payload += ",\"light_raw\":" + String(latestLightRaw);
+  payload += ",\"light_valid\":" + String(latestLightValid ? "true" : "false");
+  payload += ",\"pump\":\"" + String(pumpIsOn ? "ON" : "OFF") + "\"";
+  payload += ",\"pump_count\":" + String(pumpActivationCount);
+  payload += ",\"buzzer\":\"" + String(buzzerIsOn ? "ON" : "OFF") + "\"";
+  payload += ",\"wifi_rssi\":" + String(WiFi.RSSI());
+  payload += ",\"uptime_ms\":" + String(millis());
+  payload += "}";
+
+  publishRetained(TOPIC_TELEMETRY, payload);
+}
+
+void publishSystemStatus() {
+  if (!mqttClient.connected()) {
+    return;
+  }
+
+  String payload;
+  payload.reserve(180);
+  payload = "{\"firmware\":\"" + String(FIRMWARE_VERSION) + "\"";
+  payload += ",\"wifi\":\"CONNECTED\"";
+  payload += ",\"ip\":\"" + WiFi.localIP().toString() + "\"";
+  payload += ",\"rssi\":" + String(WiFi.RSSI());
+  payload += ",\"mqtt\":\"CONNECTED\"}";
+
+  publishRetained(TOPIC_WIFI_STATUS, "DA_KET_NOI_WIFI");
+  publishRetained(TOPIC_SYSTEM_STATUS, payload);
+}
+
+void mqttCallback(char *topic, byte *payload, unsigned int length) {
+  String topicName(topic);
+  String message = normalizePayload(payload, length);
+  Serial.printf("[MQTT] Received topic=%s payload=%s\n", topic,
+                message.c_str());
+
+  if (topicName == TOPIC_PUMP_SET) {
+    handlePumpCommand(message);
+  } else if (topicName == TOPIC_BUZZER_SET ||
+             topicName == TOPIC_BUZZER_LEGACY) {
+    handleBuzzerCommand(message);
+  }
+}
+
+bool subscribeControlTopics() {
+  bool pumpSubscribed = mqttClient.subscribe(TOPIC_PUMP_SET, 1);
+  bool buzzerSubscribed = mqttClient.subscribe(TOPIC_BUZZER_SET, 1);
+  bool legacySubscribed = mqttClient.subscribe(TOPIC_BUZZER_LEGACY, 1);
+  bool subscribed = pumpSubscribed && buzzerSubscribed && legacySubscribed;
+  Serial.printf("[MQTT] Control subscriptions=%s\n",
+                subscribed ? "OK" : "FAILED");
+  return subscribed;
+}
+
+void clearRetainedControlCommands() {
+  publishMessage(TOPIC_PUMP_SET, "", true);
+  publishMessage(TOPIC_BUZZER_SET, "", true);
+  publishMessage(TOPIC_BUZZER_LEGACY, "", true);
+}
+
+void reconnectMqtt() {
+  if (WiFi.status() != WL_CONNECTED || mqttClient.connected()) {
+    return;
+  }
+
+  unsigned long now = millis();
+  if (lastMqttReconnectAt != 0 &&
+      now - lastMqttReconnectAt < MQTT_RECONNECT_INTERVAL_MS) {
+    return;
+  }
+  lastMqttReconnectAt = now;
+
+  uint64_t chipId = ESP.getEfuseMac();
+  char clientId[48];
+  snprintf(clientId, sizeof(clientId), "VuonNhom17-%04X%08X",
+           static_cast<uint16_t>(chipId >> 32),
+           static_cast<uint32_t>(chipId));
+
+  bool connected = mqttClient.connect(clientId, nullptr, nullptr,
+                                      TOPIC_WIFI_STATUS, 1, true,
+                                      "MAT_KET_NOI_WIFI");
+  if (!connected) {
+    Serial.printf("[MQTT] Connection failed state=%d\n", mqttClient.state());
+    return;
+  }
+
+  clearRetainedControlCommands();
+  subscribeControlTopics();
+  publishSystemStatus();
+  publishPumpState();
+  publishBuzzerState();
+  publishTelemetrySnapshot();
+  Serial.println("[MQTT] Connected");
+}
+
+void publishAllSensorData() {
+  ++sampleSequence;
+  lastSensorSampleAt = millis();
+  readAndPublishSoilMoisture();
+  readAndPublishDht11();
+  readAndPublishLight();
+  publishTelemetrySnapshot();
+}
+
+// ============================================================
+// CORE - ARDUINO LIFECYCLE
+// ============================================================
 void setup() {
   Serial.begin(115200);
+  delay(200);
 
-  // Khởi tạo chân cảm biến độ ẩm
   pinMode(SOIL_PIN, INPUT);
-
-  // Khởi tạo chân nút nhấn
-  // Vì đang dùng điện trở kéo xuống GND bên ngoài nên dùng INPUT
+  pinMode(RELAY_PIN, OUTPUT);
+  pinMode(DHT_PIN, INPUT);
   pinMode(BUTTON_PIN, INPUT);
-
-  // Khởi tạo chân LED
   pinMode(LED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(LDR_PIN, INPUT);
 
-  // Ban đầu cho LED tắt
+  writeRelay(false);
   digitalWrite(LED_PIN, LOW);
+  buzzerHardwareOff();
 
-  // Tạo seed ngẫu nhiên cho clientId MQTT
-  randomSeed(micros());
+  lastButtonReading = digitalRead(BUTTON_PIN);
+  stableButtonState = lastButtonReading;
+  digitalWrite(LED_PIN,
+               stableButtonState == BUTTON_ACTIVE_LEVEL ? HIGH : LOW);
 
-  // Kết nối WiFi
-  setup_wifi();
+  analogReadResolution(12);
+  dht.begin();
 
-  // Cấu hình MQTT Broker
-  client.setServer(mqtt_server, 1883);
+  pumpCountStorageReady = preferences.begin("garden17", false);
+  if (pumpCountStorageReady) {
+    pumpActivationCount = preferences.getUInt("pump_count", 0);
+  } else {
+    Serial.println("[ID 2] Pump count storage unavailable");
+  }
+
+  mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
+  mqttClient.setCallback(mqttCallback);
+  mqttClient.setBufferSize(512);
+  mqttClient.setKeepAlive(30);
+  mqttClient.setSocketTimeout(5);
+
+  connectWifiAtStartup();
+  reconnectMqtt();
+  publishAllSensorData();
+  lastSensorPublishAt = millis();
 }
 
-// =======================
-// 11. Hàm loop
-// =======================
-
 void loop() {
-  // Kết nối lại MQTT nếu bị mất kết nối
-  reconnectMQTT();
+  maintainWifiConnection();
 
-  // Duy trì hoạt động MQTT
-  client.loop();
+  if (WiFi.status() == WL_CONNECTED && !mqttClient.connected() && pumpIsOn) {
+    setPump(false, "MQTT disconnected");
+  }
 
-  // Xử lý yêu cầu nâng cao 1:
-  // Nút nhấn vật lý -> ESP32 -> LED
-  xuLyNutNhanVaLed();
+  reconnectMqtt();
+  if (mqttClient.connected()) {
+    mqttClient.loop();
+  }
 
-  // Gửi độ ẩm lên MQTT mỗi 2 giây
-  // Không dùng delay để nút nhấn phản hồi nhanh
-  unsigned long currentTime = millis();
+  handlePhysicalButtonAndLed();
+  maintainPumpSafety();
+  maintainBuzzerTimer();
 
-  if (currentTime - lastPublishTime >= publishInterval) {
-    lastPublishTime = currentTime;
-    guiDoAmLenMQTT();
+  unsigned long now = millis();
+  if (now - lastSensorPublishAt >= SENSOR_PUBLISH_INTERVAL_MS) {
+    lastSensorPublishAt = now;
+    publishAllSensorData();
   }
 }
